@@ -17,7 +17,7 @@ ORDER = ["attention", "snn_bptt", "snn_stdp"]
 DISPLAY = {
     "attention": "Attention (ViT-tiny)",
     "snn_bptt": "SNN-BPTT (LIF 2x448)",
-    "snn_stdp": "SNN-STDP (LIF+STDP)",
+    "snn_stdp": "SNN-STDP (biophysical)",
 }
 COLORS = {
     "attention": "#4472c4",
@@ -150,8 +150,10 @@ def build_markdown(rows: list[dict], sigmas: list[float], payloads: dict[str, di
         "监督 BPTT，无卷积 |"
     )
     lines.append(
-        "| SNN-STDP | 784→2000 兴奋性 LIF + 侧抑制 + 指数 STDP（无监督），首脉冲潜伏期特征 + LogisticRegression 读出，T=200 步 | 1 | "
-        "仓库原生 LIF+STDP 范式扩展 |"
+        "| SNN-STDP | 784→2000 电导型 LIF（不应期 3 ms、SFA/ALIF）+ 侧抑制 + Tsodyks-Markram STP（易化型）+ "
+        "triplet STDP（Pfister & Gerstner 2006）+ 每列 L1 突触归一化（可选内在阈值可塑性 IP，Triesch 2005），"
+        "首脉冲潜伏期特征 + LogisticRegression 读出，T=200 步 | 1 | "
+        "生物物理 LIF + 多类局部可塑性（无监督） |"
     )
     lines.append("")
     lines.append("## 2. 主结果汇总\n")
@@ -177,12 +179,12 @@ def build_markdown(rows: list[dict], sigmas: list[float], payloads: dict[str, di
     clean_gap = (att["test_acc"] - bptt["test_acc"]) * 100
     lines.append(
         f"- **干净精度**：Attention {att['test_acc'] * 100:.2f}% vs SNN-BPTT {bptt['test_acc'] * 100:.2f}%"
-        f"（差 {clean_gap:+.2f} 个百分点），二者几乎持平；SNN-STDP {stdp['test_acc'] * 100:.2f}%，"
-        "作为无监督局部可塑性基线明显落后。"
+        f"（差 {clean_gap:+.2f} 个百分点），二者几乎持平；生物物理 SNN-STDP {stdp['test_acc'] * 100:.2f}%，"
+        "完全无监督、单遍局部可塑性，与前两者的差距反映了局部学习规则的性能上限。"
     )
     lines.append(
         f"- **参数效率**：Attention {att['params']:,} 与 SNN-BPTT {bptt['params']:,} 同量级；"
-        f"SNN-STDP 需要 {stdp['params']:,} 个权重（784×2000 全连接）才达到 {stdp['test_acc'] * 100:.2f}%。"
+        f"SNN-STDP 含 {stdp['plastic_params']:,} 个可塑突触权重 + {stdp['readout_params']:,} 个读出参数。"
     )
     worst = sigmas[-1]
     att_worst = att["noise_test_acc"].get(str(worst), float("nan")) * 100
@@ -190,8 +192,8 @@ def build_markdown(rows: list[dict], sigmas: list[float], payloads: dict[str, di
     stdp_worst = stdp["noise_test_acc"].get(str(worst), float("nan")) * 100
     lines.append(
         f"- **噪声鲁棒性**：在最强噪声 σ={worst} 下，SNN-BPTT {bptt_worst:.2f}%、SNN-STDP {stdp_worst:.2f}%，"
-        f"而 Attention 跌至 {att_worst:.2f}%。脉冲率编码与阈值发放天然平滑了输入扰动，"
-        "Attention 对像素级加性噪声明显更敏感。"
+        f"而 Attention 为 {att_worst:.2f}%。脉冲率编码与阈值发放把输入扰动转化为发放率变化，"
+        "Attention 对像素级加性噪声更敏感。"
     )
     lines.append(
         "- **训练成本与学习范式**：Attention 每 epoch 最快（稠密 GEMM 对 GPU 友好），SNN-BPTT 因 25 步时间展开约慢 1.5 倍；"
@@ -203,14 +205,16 @@ def build_markdown(rows: list[dict], sigmas: list[float], payloads: dict[str, di
         f"1. **纯预测精度**：Attention 略强（{att['test_acc'] * 100:.2f}% vs {bptt['test_acc'] * 100:.2f}%），"
         f"但优势仅 {clean_gap:.2f} 个百分点，两者处于同一水平。\n"
         "2. **噪声鲁棒性**：SNN-BPTT 明显更强——强噪声下精度保持率显著高于 Attention。\n"
-        "3. **无监督 / 生物可塑性**：仓库原生的 LIF+STDP 方案能纯靠局部可塑性学到可用的方向选择性特征"
+        "3. **无监督 / 生物可塑性**：升级后的生物物理 SNN-STDP（电导型 LIF + 不应期/SFA + 易化 STP + "
+        "triplet STDP + L1 突触归一化）纯靠局部可塑性学到可用特征"
         f"（{stdp['test_acc'] * 100:.2f}%），"
-        "但精度与参数效率均不及前两者；它证明的是机制可行性而非性能上限。\n"
+        "但精度与参数效率均不及前两者；它证明的是生物物理机制与局部学习规则的可行性而非性能上限。\n"
         "4. **综合**：如果只看干净精度，Attention 是「略强」；若把抗噪、训练范式一起考虑，"
         "监督训练的 LIF SNN（SNN-BPTT）是更务实的折中，而 Attention 的优势主要是 GPU 上壁钟时间更短、精度上限略高。\n"
         "5. **超越表格**：SNN-BPTT 依赖人造的替代梯度反向传播，并不代表真实神经科学；"
-        "若关心生物物理忠实度与局部可塑性（triplet STDP、钙基可塑性、BTSP、爆发依赖可塑性、"
-        "三因子学习、稳态调节等），请见 [`docs/neuro_plasticity.md`](../../docs/neuro_plasticity.md) 与 `snn/biophys.py`、`snn/plasticity.py`。"
+        "SNN-STDP 基线已接入 [`snn/biophys.py`](../../snn/biophys.py) 与 [`snn/plasticity.py`](../../snn/plasticity.py) 中的核心机制"
+        "（电导 LIF、SFA、STP、triplet STDP、突触归一化，以及可选的内在阈值可塑性）；"
+        "钙基可塑性、BTSP、爆发依赖可塑性、三因子学习等更多扩展见 [`docs/neuro_plasticity.md`](../../docs/neuro_plasticity.md)。"
     )
     lines.append("")
     lines.append("## 6. 复现\n")

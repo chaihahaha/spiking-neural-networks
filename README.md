@@ -5,7 +5,7 @@
 
 1. **保留原实现**：原始 6 个脚本原样归档在 `legacy/`，作为等价性测试的 golden reference；
 2. **重构核心代码**：新增可复用、可测试、向量化的 `snn` 包，与 legacy 逐比特（bit-for-bit）等价，并修复若干缺陷；
-3. **Fashion-MNIST 对比研究**：在 `benchmarks/` 中实现并训练了仓库原生范式 STDP-SNN、监督 BPTT-SNN 与
+3. **Fashion-MNIST 对比研究**：在 `benchmarks/` 中实现并训练了仓库原生范式 STDP-SNN（已升级为生物物理版本：电导型 LIF、不应期/SFA、易化 STP、triplet STDP、L1 突触归一化）、监督 BPTT-SNN 与
    ViT-tiny Attention 三个模型，对比精度 / 参数量 / 噪声鲁棒性 / 训练耗时，
    报告见 [`benchmarks/results/comparison.md`](benchmarks/results/comparison.md)；
 4. **生物物理与局部可塑性扩展**（重点）：围绕 INCF 课程
@@ -118,7 +118,9 @@ python -m benchmarks.train_snn_stdp --seed 0
 
 **为什么强调「物理仿真 SNN 而非人造 BPTT」**：BPTT 依赖全局损失反向传播与替代梯度，是优化工具而非生物学习机制；
 上述规则只使用局部量（前/后脉冲迹、钙浓度、平台电位、神经调质、自身权重与发放率），是在线、因果、事件驱动的，
-并且每一项都有实验神经科学文献支撑。BPTT-SNN 仍保留在 `benchmarks/` 中作为工程精度上界对照（见下节）。
+并且每一项都有实验神经科学文献支撑。`benchmarks/models/snn_stdp.py` 的无监督基线已经把这些核心机制接入任务
+（电导型 LIF + 不应期 + SFA/ALIF + 易化型 Tsodyks–Markram STP + all-to-all triplet STDP + 每列 L1 归一化；
+内在阈值可塑性 IP 作为可选开关 `--ip`）。BPTT-SNN 仍保留在 `benchmarks/` 中作为工程精度上界对照（见下节）。
 
 ## Fashion-MNIST：SNN vs Attention 结果摘要
 
@@ -128,19 +130,21 @@ python -m benchmarks.train_snn_stdp --seed 0
 |---|---|---|---|---|---|
 | Attention (ViT-tiny, 4×4 patch, d=128, 4 层 4 头) | **90.55%** | **90.61%** | 540,170 | 138 s | 57.94% |
 | SNN-BPTT (784→448→448→10 LIF, T=25, arctan 替代梯度) | 89.98% | 89.98% | 556,416 | 217 s | 76.10% |
-| SNN-STDP (784→2000 LIF+STDP+侧抑制, T=200, 1 无监督 epoch + 逻辑回归读出) | 79.81% | 79.81% | 1,588,010 | 137 s | **77.76%** |
+| SNN-STDP（电导 LIF + SFA + 易化 STP + triplet STDP + L1 归一化 + 侧抑制, T=200, 1 无监督 epoch + 逻辑回归读出） | 80.75% | 80.75% | 1,588,010 | 206 s | 65.09% |
 
 **哪个更强？**
 
 - **只看干净精度**：Attention 略强（90.55% vs 89.98%，+0.57 pp），二者基本处于同一水平，且参数量相近；
   训练曲线显示 SNN-BPTT 前 10 个 epoch 反而领先，第 11 个 epoch 起被 Attention 反超。
-- **噪声鲁棒性**：高斯噪声 σ=0.5 时 Attention 跌至 57.94%，而 SNN-BPTT 仍有 76.10%、SNN-STDP 为 77.76%，
+- **噪声鲁棒性**：高斯噪声 σ=0.5 时 Attention 跌至 57.94%，而 SNN-BPTT 仍有 76.10%、SNN-STDP 为 65.09%，
   脉冲率编码 + 阈值发放对输入扰动的容忍度明显更强。
 - **训练成本与学习范式**：Attention 每 epoch 最快（稠密 GEMM 对 GPU 友好），SNN-BPTT 因 25 步时间展开约慢 1.5 倍；
-  SNN-STDP 仅需 1 个无标签 epoch + 线性读出，是唯一不需要反向传播和标签的模型，但精度天花板受限于单层无监督特征。
-- **无监督 / 生物可塑性**：仓库原生 LIF+STDP 范式无需反向传播与标签即可从数据中学到分类特征（79.81%），
-  但精度与参数效率都明显落后于监督模型，属于「机制可行性验证」而非性能最优解；若进一步关心更贴近神经科学的
-  可塑性与稳态机制，请见上节与 [`docs/neuro_plasticity.md`](docs/neuro_plasticity.md)。
+  SNN-STDP 仅需 1 个无标签 epoch + 线性读出（训练+特征提取+读出共 206 s），是唯一不需要反向传播和标签的模型，但精度天花板受限于单层无监督特征。
+- **无监督 / 生物可塑性**：升级后的生物物理 LIF+STDP 范式（电导型 LIF、不应期/SFA、易化 STP、triplet STDP、
+  L1 突触归一化）无需反向传播与标签即可从数据中学到分类特征（80.75%，较旧版指数 STDP 基线 79.81% 提升 0.94 pp，
+  平均 354 spikes/img；开启可选 IP 消融为 79.56%/811 spikes/img），但精度与参数效率仍明显落后于监督模型，
+  属于「机制可行性验证」而非性能最优解；更强噪声下（σ=0.5）多脉冲/短时可塑性动态使其保持率（65.09%）低于旧版简化模型（77.76%），
+  这是生物物理细节与鲁棒性之间的现实权衡。更多可塑性与稳态机制见上节与 [`docs/neuro_plasticity.md`](docs/neuro_plasticity.md)。
 
 详细报告（含图表 `figures/accuracy_bar.png`、`noise_robustness.png`、`training_curves.png`）见
 [`benchmarks/results/comparison.md`](benchmarks/results/comparison.md)。

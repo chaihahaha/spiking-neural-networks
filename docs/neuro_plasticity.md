@@ -1,6 +1,6 @@
 # 生物物理 SNN 与局部突触可塑性：从 INCF 教程到前沿进展
 
-本仓库最初的仿真代码与基准面向「电导型 LIF + 指数 STDP」以及工程化的 BPTT 训练。BPTT 依赖全局损失、BPTT 展开与替代梯度，是优化工具而非生物学习机制。本文档记录按 [INCF 课程 *Computational Modeling of Neuronal Plasticity*](https://training.incf.org/course/computational-modeling-neuronal-plasticity)（Kleberg & Triesch）梳理的基础机制，以及课程之后（重点 2020s）学术界的新进展如何落地到本目录的代码与可复现实验中：
+本仓库最初的仿真代码与基准面向「电导型 LIF + 指数 STDP」以及工程化的 BPTT 训练（其中 `benchmarks/` 的无监督 STDP 基线现已升级为生物物理实现，见 3.3 节）。BPTT 依赖全局损失、BPTT 展开与替代梯度，是优化工具而非生物学习机制。本文档记录按 [INCF 课程 *Computational Modeling of Neuronal Plasticity*](https://training.incf.org/course/computational-modeling-neuronal-plasticity)（Kleberg & Triesch）梳理的基础机制，以及课程之后（重点 2020s）学术界的新进展如何落地到本目录的代码与可复现实验中：
 
 | 模块 | 内容 |
 |---|---|
@@ -248,7 +248,15 @@ res = sim.run(
 
 - `snn/simulator.py`（`VectorizedSNNSimulator`）与 `legacy/` 保持原样，逐比特等价测试不变；
 - `benchmarks/` 中的 BPTT 模型作为工程上界对照保留；
-- 新的生物物理模块只依赖 NumPy，可在 CPU 上快速运行演示实验与测试，不依赖 PyTorch/GPU。
+- `benchmarks/` 中的无监督 SNN-STDP 模型已升级为生物物理实现（`benchmarks/models/snn_stdp.py`），直接采用本文档的核心机制：
+  * 电导型 LIF（`e_leak=-60`，`e_exc=0`，`e_inh=-80` mV，`tau_mem=20` ms，`v_reset=-70`，`v_thresh=-50`）与 3 ms 绝对不应期，采用精确指数欧拉积分以在强全局侧抑制下保持数值稳定；
+  * 适应性阈值 SFA/ALIF（每脉冲 +4 mV，`tau_sfa=100` ms，Bellec et al. 2020）；
+  * 易化型 Tsodyks–Markram STP（`U=0.15`，`tau_fac=680` ms，`tau_rec=200` ms；按输入共享突触前状态，Tsodyks & Markram 1997）；
+  * all-to-all triplet STDP（Pfister & Gerstner 2006 的视觉皮层时间常数 `tau_+=16.8`、`tau_-=33.7`、`tau_x=101`、`tau_y=125` ms；系数按单遍泊松率编码输入重新标定为 `a2+=0.1`、`a3+=0.05`、`a2-=0.05`、`a3-=0.01`，保留频率依赖的 triplet 项）；
+  * 每列 L1 突触归一化（INCF 课程；Turrigiano 1998）与侧抑制电导；
+  * 内在阈值可塑性 IP（Triesch 2005）作为可选开关（`--ip`，默认关闭：在 60k 训练中 `r_target=2 Hz`、`eta=1e-3`、`tau_rate=2000` ms 会把平均发放率拉到 ~2 Hz/神经元并把干净精度从 80.75% 降到 79.56%、σ=0.5 噪声准确率从 65.09% 降到 56.05%）。
+- 在完整 Fashion-MNIST（60k 训练 / 10k 测试，seed=0，单遍无监督）上，升级后的模型测试准确率 80.75%（旧版简化 LIF + 成对指数 STDP 基线 79.81%），平均 354 spikes/img，训练 106 s + 特征提取/读出 100 s；详细对比见 `benchmarks/results/comparison.md`；
+- 新的生物物理模块（`snn/biophys.py`、`snn/plasticity.py`）只依赖 NumPy，可在 CPU 上快速运行演示实验与测试，不依赖 PyTorch/GPU。
 
 ---
 
@@ -297,7 +305,7 @@ pytest tests/test_neuro_plasticity.py -q
 1. **网络拓扑**：`BiophysicalSNN` 目前是稠密前馈（`n_pre → n_post`），抑制性输入通过负权重实现；尚未实现循环连接、独立抑制性群体、层间结构与脉冲延迟。可在此基础上扩展稀疏连接与 recurrent mask。
 2. **树突与平台电位生成**：BTSP 的 `plateau` 是外部给定事件；未模拟多室树突与电压门控钙通道产生平台电位的动力学（可用简化双室模型或 Ca 动力学替换）。
 3. **抑制性可塑性**：尚未实现 Vogels 等（2011）的抑制性 STDP；当前规则只作用于兴奋性权重或整行权重。
-4. **参数标定**：钙/BDSP/triplet 默认参数直接取自文献中的离体或特定皮层拟合，未在任务上重新优化；慢钙积分器的阈值需按 `c*` 单位重标定（演示已给出示例值）。
+4. **参数标定**：钙/BDSP/triplet 默认参数直接取自文献中的离体或特定皮层拟合，未在任务上重新优化（本仓库已按单遍泊松输入对基准中使用的 triplet 系数做比例缩放，见 3.3）；慢钙积分器的阈值需按 `c*` 单位重标定（演示已给出示例值）。
 5. **结构可塑性**：未包含突触生成/修剪、元可塑性（可塑性速率的自适应）与睡眠/觉醒稳态切换。
 6. **数值细节**：`dt=1 ms` 下指数欧拉稳定；更细时间尺度的钙/平台电位建模可改用自适应步长或指数积分器。
 
