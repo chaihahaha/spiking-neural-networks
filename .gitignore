@@ -1,3 +1,12 @@
-__pycache__
-*.png
-*.txt
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.venv/
+
+# generated data / outputs
+data/
+results/
+benchmarks/results/checkpoints/

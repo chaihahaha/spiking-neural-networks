@@ -1,0 +1,4 @@
+# Fashion-MNIST SNN vs Attention benchmark
+torch>=2.9
+torchvision>=0.24
+scikit-learn>=1.4

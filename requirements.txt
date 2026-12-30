@@ -1,0 +1,7 @@
+# Core simulator
+numpy>=1.26
+scipy>=1.11
+matplotlib>=3.8
+networkx>=3.0
+# Tests
+pytest>=8.0

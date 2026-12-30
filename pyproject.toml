@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "spiking-neural-networks"
+version = "0.2.0"
+description = "Refactored LIF + STDP spiking neural network simulator with a Fashion-MNIST SNN vs Attention benchmark"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "networkx>=3.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8.0"]
+bench = [
+    "torch>=2.9",
+    "torchvision>=0.24",
+    "scikit-learn>=1.4",
+]
+
+[tool.setuptools.packages.find]
+include = ["snn*", "benchmarks*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
