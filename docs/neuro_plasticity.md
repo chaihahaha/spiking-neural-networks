@@ -1,6 +1,6 @@
 # 生物物理 SNN 与局部突触可塑性：从 INCF 教程到前沿进展
 
-本仓库最初的仿真代码与基准面向「电导型 LIF + 指数 STDP」以及工程化的 BPTT 训练（其中 `benchmarks/` 的无监督 STDP 基线现已升级为生物物理实现，见 3.3 节）。BPTT 依赖全局损失、BPTT 展开与替代梯度，是优化工具而非生物学习机制。本文档记录按 [INCF 课程 *Computational Modeling of Neuronal Plasticity*](https://training.incf.org/course/computational-modeling-neuronal-plasticity)（Kleberg & Triesch）梳理的基础机制，以及课程之后（重点 2020s）学术界的新进展如何落地到本目录的代码与可复现实验中：
+本仓库最初的仿真代码与基准面向「电导型 LIF + 指数 STDP」以及工程化的 BPTT 训练（其中 `benchmarks/` 的无监督 STDP 基线现已升级为层级生物物理 + 多巴胺 RPE 实现，见 3.3–3.4 节）。BPTT 依赖全局损失、BPTT 展开与替代梯度，是优化工具而非生物学习机制。本文档记录按 [INCF 课程 *Computational Modeling of Neuronal Plasticity*](https://training.incf.org/course/computational-modeling-neuronal-plasticity)（Kleberg & Triesch）梳理的基础机制，以及课程之后（重点 2020s）学术界的新进展如何落地到本目录的代码与可复现实验中：
 
 | 模块 | 内容 |
 |---|---|
@@ -244,19 +244,58 @@ res = sim.run(
 - `run_protocol(rule, pre_times, post_times, t_max, dt=1.0, w0=0.5, plateau_times=None, neuromodulator=None)` 是单突触协议驱动器（返回完整权重轨迹），用于单元测试与配对/窗口扫描。
 - 可复现性：带随机性的规则（`CalciumPlasticity(noise_sigma>0, seed=...)`、`BTSPRule(seed=...)`）使用 `np.random.default_rng(seed)`。
 
-### 3.3 与 BPTT / legacy 基准的关系
+### 3.3 层级生物物理 SNN-DA（`benchmarks/models/snn_stdp.py`）
 
 - `snn/simulator.py`（`VectorizedSNNSimulator`）与 `legacy/` 保持原样，逐比特等价测试不变；
 - `benchmarks/` 中的 BPTT 模型作为工程上界对照保留；
-- `benchmarks/` 中的无监督 SNN-STDP 模型已升级为生物物理实现（`benchmarks/models/snn_stdp.py`），直接采用本文档的核心机制：
-  * 电导型 LIF（`e_leak=-60`，`e_exc=0`，`e_inh=-80` mV，`tau_mem=20` ms，`v_reset=-70`，`v_thresh=-50`）与 3 ms 绝对不应期，采用精确指数欧拉积分以在强全局侧抑制下保持数值稳定；
-  * 适应性阈值 SFA/ALIF（每脉冲 +4 mV，`tau_sfa=100` ms，Bellec et al. 2020）；
-  * 易化型 Tsodyks–Markram STP（`U=0.15`，`tau_fac=680` ms，`tau_rec=200` ms；按输入共享突触前状态，Tsodyks & Markram 1997）；
-  * all-to-all triplet STDP（Pfister & Gerstner 2006 的视觉皮层时间常数 `tau_+=16.8`、`tau_-=33.7`、`tau_x=101`、`tau_y=125` ms；系数按单遍泊松率编码输入重新标定为 `a2+=0.1`、`a3+=0.05`、`a2-=0.05`、`a3-=0.01`，保留频率依赖的 triplet 项）；
-  * 每列 L1 突触归一化（INCF 课程；Turrigiano 1998）与侧抑制电导；
-  * 内在阈值可塑性 IP（Triesch 2005）作为可选开关（`--ip`，默认关闭：在 60k 训练中 `r_target=2 Hz`、`eta=1e-3`、`tau_rate=2000` ms 会把平均发放率拉到 ~2 Hz/神经元并把干净精度从 80.75% 降到 79.56%、σ=0.5 噪声准确率从 65.09% 降到 56.05%）。
-- 在完整 Fashion-MNIST（60k 训练 / 10k 测试，seed=0，单遍无监督）上，升级后的模型测试准确率 80.75%（旧版简化 LIF + 成对指数 STDP 基线 79.81%），平均 354 spikes/img，训练 106 s + 特征提取/读出 100 s；详细对比见 `benchmarks/results/comparison.md`；
+- `benchmarks/` 中的 SNN 基准已升级为**层级生物物理 + 多巴胺 RPE 三因子学习**（SNN-DA，见 3.4 节），直接采用本文档的核心机制：
+  * **两层电导型 LIF**：784→2000→256，`e_leak=-60`，`e_exc=0`，`e_inh=-80` mV，`tau_mem=20` ms，`v_reset=-70`，`v_thresh=-50`，3 ms 绝对不应期，精确指数欧拉积分以在强侧抑制下保持数值稳定；
+  * **适应性阈值 SFA/ALIF**（每脉冲 +4 mV，`tau_sfa=100` ms，Bellec et al. 2020）；
+  * **易化型 Tsodyks–Markram STP**（`U=0.15`，`tau_fac=680` ms，`tau_rec=200` ms；按输入共享突触前状态，Tsodyks & Markram 1997）；
+  * **可塑 top-down 反馈**：L2（256）投影回 L1（2000），`feedback_gain=0.25`，Wfb 同样接受 triplet STDP；消融显示弱且可塑的反馈最佳，过强反馈（gain=4）会破坏 L1 选择性（3.4 节）；
+  * **all-to-all triplet STDP**：W1/W2/Wfb 均由 Pfister & Gerstner 2006 的时间常数（`tau_+=16.8`、`tau_-=33.7`、`tau_x=101`、`tau_y=125` ms）驱动，系数按单遍泊松率编码输入重新标定为 `a2+=0.1`、`a3+=0.05`、`a2-=0.05`、`a3-=0.01`，并配合每列 L1 突触归一化（INCF 课程；Turrigiano 1998）与双层侧抑制电导（`inh_kick=0.12`/`inh_kick2=1.0`）；
+  * **内在阈值可塑性 IP**（Triesch 2005）作为可选开关（`--ip`，默认关闭：在旧单层配置下 `r_target=2 Hz`、`eta=1e-3`、`tau_rate=2000` ms 会把发放率拉到 ~2 Hz/神经元并使精度下降约 1.2 pp，因此默认不启用）。
+- 完整 Fashion-MNIST（60k 训练 / 10k 测试，seed=0）结果：SNN-DA 干净测试准确率 **78.97%**，噪声 σ=0.1/0.2/0.3/0.5 分别为 77.97%/76.58%/74.55%/68.66%，参数量 2,614,570（2,592,000 个 STDP 可塑突触 + 22,570 个 Q 决策突触），两阶段训练共 956 s（1 个 STDP epoch 141 s + 10 个 DA-RPE epoch 约 815 s）。
+  与旧单层无监督 STDP + 逻辑回归读出基线（80.75%，1,588,010 参数，206 s；平均 354 spikes/img）相比，干净精度 −1.78 pp，但 σ=0.5 噪声准确率 +3.57 pp；原因是决策从「全批量凸优化线性读出」换成了「标量奖赏驱动的局部三因子 Hebbian」，而前向特征仍来自同一套 triplet-STDP 电路（STDP epoch 平均 L1 356 / L2 118 spikes/img，推理时 L2 85 spikes/img）。
+  在冻结特征上拟合逻辑回归的上限为 79.75%（10k 训练 / 10k 测试，C=10），说明 10 个 Q 神经元（78.98%）已接近当前特征的线性可分上限，瓶颈在特征而非决策 epoch 数。详细对比见 `benchmarks/results/comparison.md`；
 - 新的生物物理模块（`snn/biophys.py`、`snn/plasticity.py`）只依赖 NumPy，可在 CPU 上快速运行演示实验与测试，不依赖 PyTorch/GPU。
+
+### 3.4 多巴胺 RPE 神经元、三因子 Hebbian 与层级反馈
+
+**问题**：无监督 STDP 只能形成特征，分类仍需外部逻辑回归（显式损失 + 优化器）。能否让「优化目标」由神经回路自身涌现，使局部 Hebbian 学习能定向纠错？
+
+**实现**：在 10 个线性 Q 神经元（输出层）旁引入多巴胺 RPE 神经元，用瞬时奖赏预测误差门控三因子 Hebbian 可塑性（Q-learning 的 delta 规则，Montague et al. 1996；Schultz et al. 1997）：
+
+```text
+E1_i = Σ_{s=t_i^{L1}}^{T-1} exp(-(s - t_i^{L1}) dt / tau_elig)     （L1 首脉冲资格迹，tau_elig = 66.7 ms）
+x = normalize( concat( normalize(E1), 0.25 * normalize(E2) ) )       （每层先按行 L2 归一化，再整体 L2 归一化）
+
+Q_a = w_a · x + b_a                        （a = 0..9，决策层 10 个 Q 神经元）
+π = softmax(Q / temp),  temp = 0.5         （训练时按 π 采样动作，评估取 argmax）
+r = +1 if a == y else -1                  （环境标签只用于给出标量奖赏）
+RPE δ = clip(r - Q_a, -5, 5)               （多巴胺 RPE 神经元：奖赏预测误差）
+DA rate = max(0, 5 Hz + 20 Hz * δ)         （5 Hz 紧张性基线 + 相位性放电）
+Δw_a = η_DA * δ * x,   Δb_a = η_DA * δ     （η_DA = 5；只更新被选动作 a 对应的突触列）
+```
+
+- 资格迹 `E(t_first)` 是 trial 内从首脉冲到试次结束的积分衰减项；对两层分别做 L2 归一化使 L1（2000）与 L2（256）尺度可比，L2 权重 0.25 在离线对照中几乎无损且提供互补信息。
+- **没有显式 loss、梯度、反向传播或优化器**：δ 本身就是多巴胺神经元的放电率，三因子 Hebbian 的第三因子只作用于被选动作的 Q 突触列；正 RPE 增强该动作，负 RPE 抑制该动作，从而完成定向纠错。
+- **两阶段生物协议**：Phase 1（1 个 epoch，`y=None, stdp=True`）用无监督 triplet STDP 巩固特征；Phase 2（10 个 epoch，`stdp=False`）冻结 W1/W2/Wfb，仅用 DA-RPE 更新 W3/b3。同时更新时特征持续漂移导致决策无法收敛（batch_acc 停在 ~0.10），冻结后正常学习——类似「发育期可塑性巩固 → 成熟期神经调制决策」。
+- **在线学习曲线**（全量 60k，10 个 DA epoch 的测试准确率）：66.45 → 74.92 → 76.36 → 76.90 → 77.62 → 78.51 → 77.65 → 78.02 → 78.94 → 78.97%；batch_acc 34.4%→57.0%，奖赏均值 −0.31→+0.14，Q_chosen 均值 −0.31→+0.14，RPE 均值≈0，DA 神经元平均发放率≈7.8 Hz。
+- **消融**（8192 训练 / 1000 测试，1 个 STDP epoch，固定特征上离线 DA-Q 30 个 epoch；1000 测试样本抽样噪声约 ±1.3 pp）：
+
+| 配置 | L1 读出 | L1+L2 读出 |
+|---|---|---|
+| 无 feedback | 75.7% | — |
+| feedback gain=4.0（强） | 74.8% | 75.1% |
+| feedback gain=1.0 | 76.3% | 76.1% |
+| feedback gain=0.25（默认） | 77.4% | **78.3%** |
+| feedback gain=0.25，冻结反馈可塑性 | 74.7% | 74.5% |
+| feedback gain=0.5 / 0.1（仅 L1） | 75.0% / 75.5% | — |
+
+  结论：弱且可塑的 top-down 反馈（gain=0.25）最好，L2 读出再带来约 +0.9 pp；强反馈破坏 L1 特征选择性，冻结反馈可塑性后增益消失。默认配置因此为 `feedback_gain=0.25, feedback_plastic=True, rpe_feature_layers="l1_l2", rpe_l2_weight=0.25`。
+- **测试**：`tests/test_snn_stdp_da.py`（5 个用例）验证 STDP 阶段只更新局部突触、feedback 投影存在且可塑、资格迹覆盖两层并归一化、DA-RPE 只按符号更新被选动作列、冻结 STDP 阶段不改变 W1/W2/Wfb。
+- **局限**：当前是「无监督特征巩固 + 冻结特征上的 DA-RPE 决策」两阶段而非全在线联合学习；DA-RPE 是单步 bandit 式 Q 学习（没有跨时间 TD bootstrapping 与 actor-critic 基线）；探索执行的动作准确率（57%）低于 greedy 评估（79%）；干净精度受限于特征本身（线性上限约 79.75%）。
 
 ---
 
@@ -293,10 +332,10 @@ pytest tests/test_neuro_plasticity.py -q
 | 学习信号 | 局部：pre/post 迹、钙浓度、平台电位、神经调质、发放率 | 全局损失经时间展开的反向传播 + 替代梯度 |
 | 时间性 | 在线、因果，支持毫秒到秒级延迟（资格迹/钙积分器/BTSP） | 需固定步数展开（T=25），依赖全局时间回溯 |
 | 神经科学依据 | Triplet STDP、钙控可塑性、BTSP、BDSP、三因子、稳态等有实验文献支撑 | 替代梯度是数学近似，不对应真实突触机制 |
-| 功能/精度 | 适合机制验证、可解释性与在线学习；单层局部规则在分类上精度有限 | 适合精度优先的工程任务，Fashion-MNIST ~90% |
+| 功能/精度 | 适合机制验证、可解释性与在线学习；层级 SNN-DA 以纯局部规则达到 78.97%（仍低于监督上界，高噪声 σ=0.5 下 68.66% 优于 Attention 的 57.94%） | 适合精度优先的工程任务，Fashion-MNIST ~90% |
 | 可扩展性 | 规则插件化、显式权重边界/掩码、CPU 可跑 | 依赖 GPU/PyTorch，训练成本更高 |
 
-两者不是互斥：可以用本模块的局部规则生成可解释的权重/特征，再与 BPTT 上界对比；也可以在局部三因子规则中把神经调质替换为任务奖励信号，从而在保持局部性的同时做任务学习（e-prop 路线）。
+两者不是互斥：可以用本模块的局部规则生成可解释的权重/特征，再与 BPTT 上界对比；本仓库的 SNN-DA 已按「局部三因子 + 任务奖励信号」路线实现——多巴胺 RPE 神经元把环境标量奖赏转换为三因子可塑性信号，在无反向传播、无显式损失与优化器的情况下完成决策学习（3.4 节），也是 e-prop / 三因子学习谱系的简化实现。
 
 ---
 
@@ -339,3 +378,7 @@ pytest tests/test_neuro_plasticity.py -q
 24. Abraham, W. C. & Bear, M. F. (1996). Metaplasticity: the plasticity of synaptic plasticity. *Trends Neurosci.* 19:126–130.
 25. Hengen, K. B., Torrado Pacheco, A., McGregor, J. N., Van Hooser, S. D. & Turrigiano, G. G. (2016). Neuronal firing rate homeostasis is inhibited by sleep and promoted by wake. *Cell* 165:180–191. DOI: 10.1016/j.cell.2016.01.046.
 26. Vogels, T. P., Sprekeler, H., Zenke, F., Clopath, C. & Gerstner, W. (2011). Inhibitory plasticity balances excitation and inhibition in sensory pathways and memory networks. *Science* 334:1569–1573.
+27. Montague, P. R., Dayan, P. & Sejnowski, T. J. (1996). A framework for mesencephalic dopamine systems based on predictive Hebbian learning. *J. Neurosci.* 16(5):1936–1947.
+28. Schultz, W., Dayan, P. & Montague, P. R. (1997). A neural substrate of prediction and reward. *Science* 275(5306):1593–1599.
+29. Frémaux, N., Sprekeler, H. & Gerstner, W. (2013). Reinforcement learning using a continuous time actor-critic framework with spiking neurons. *PLoS Comput. Biol.* 9(4):e1003024.
+30. Sutton, R. S. & Barto, A. G. (2018). *Reinforcement Learning: An Introduction* (2nd ed.). MIT Press.

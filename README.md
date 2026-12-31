@@ -5,7 +5,7 @@
 
 1. **保留原实现**：原始 6 个脚本原样归档在 `legacy/`，作为等价性测试的 golden reference；
 2. **重构核心代码**：新增可复用、可测试、向量化的 `snn` 包，与 legacy 逐比特（bit-for-bit）等价，并修复若干缺陷；
-3. **Fashion-MNIST 对比研究**：在 `benchmarks/` 中实现并训练了仓库原生范式 STDP-SNN（已升级为生物物理版本：电导型 LIF、不应期/SFA、易化 STP、triplet STDP、L1 突触归一化）、监督 BPTT-SNN 与
+3. **Fashion-MNIST 对比研究**：在 `benchmarks/` 中实现并训练了仓库原生范式 STDP-SNN（已升级为**层级生物物理 + 多巴胺 RPE 三因子学习**版本：两层电导型 LIF、不应期/SFA、易化 STP、可塑 top-down 反馈、triplet STDP、L1 突触归一化，以及多巴胺 RPE 神经元门控的决策可塑性）、监督 BPTT-SNN 与
    ViT-tiny Attention 三个模型，对比精度 / 参数量 / 噪声鲁棒性 / 训练耗时，
    报告见 [`benchmarks/results/comparison.md`](benchmarks/results/comparison.md)；
 4. **生物物理与局部可塑性扩展**（重点）：围绕 INCF 课程
@@ -22,7 +22,7 @@
 | `snn/` | 重构后的核心包：`config.py`（参数配置）、`spike_trains.py`（泊松/相关脉冲）、`topology.py`（网络拓扑）、`simulator.py`（向量化 LIF+STDP 仿真器）、`plotting.py`、`experiments.py`、`__main__.py`（CLI）；**生物物理扩展**：`biophys.py`（电导 LIF + 不应期/ALIF/STP + 可塑性接口）、`plasticity.py`（局部可塑性规则）、`neuro_experiments.py`（7 个演示实验） |
 | `docs/` | [`neuro_plasticity.md`](docs/neuro_plasticity.md)：INCF 教程 13 课对照、2020s 前沿进展、公式/参数/文献、演示结果与 API |
 | `legacy/` | 原始脚本：`run_sim.py`、`Parameters_Int_and_Fire.py`、`Poisson_Spike_Trains.py`、`Correlated_Spike_Trains.py`、`sim_with_jax.py`、`sim_with_ray_slow.py` |
-| `tests/` | pytest：与 legacy 逐比特等价（`test_equivalence_legacy.py`）、脉冲序列统计（`test_spike_trains.py`）、随机种子可复现（`test_reproducibility.py`）、生物物理与局部可塑性（`test_neuro_plasticity.py`，20 个用例） |
+| `tests/` | pytest：与 legacy 逐比特等价（`test_equivalence_legacy.py`）、脉冲序列统计（`test_spike_trains.py`）、随机种子可复现（`test_reproducibility.py`）、生物物理与局部可塑性（`test_neuro_plasticity.py`，20 个用例）、层级 SNN-DA（`test_snn_stdp_da.py`，5 个用例） |
 | `benchmarks/` | Fashion-MNIST 对比基准（数据加载、三个模型、训练脚本、汇总分析） |
 | `results/` | 原仓库两个实验的复现输出（图表 + `summary.json`）；`results/neuro/` 为神经科学演示实验的 7 张图与 `summary.json` |
 | `benchmarks/results/` | 基准结果：`attention.json`、`snn_bptt.json`、`snn_stdp.json`、`comparison.{json,md}`、`figures/`、`checkpoints/` |
@@ -58,14 +58,14 @@ python -m snn.neuro_experiments                    # 全部实验
 python -m snn.neuro_experiments --only triplet calcium btsp
 ```
 
-运行单元测试（原有 8 个 + 神经科学模块 20 个，共 28 个用例）：
+运行单元测试（原有 8 个 + 神经科学模块 20 个 + SNN-DA 5 个，共 33 个用例）：
 
 ```powershell
 pytest
 pytest tests/test_neuro_plasticity.py -q           # 仅新模块，约 3 秒
 ```
 
-复现 Fashion-MNIST 对比基准（约 10 分钟，RTX 3060 Laptop）：
+复现 Fashion-MNIST 对比基准（约 25 分钟，RTX 3060 Laptop；其中层级 SNN-DA 两阶段训练约 19 分钟）：
 
 ```powershell
 python -m benchmarks.run_all           # 依次训练 3 个模型并调用 analyze
@@ -118,9 +118,12 @@ python -m benchmarks.train_snn_stdp --seed 0
 
 **为什么强调「物理仿真 SNN 而非人造 BPTT」**：BPTT 依赖全局损失反向传播与替代梯度，是优化工具而非生物学习机制；
 上述规则只使用局部量（前/后脉冲迹、钙浓度、平台电位、神经调质、自身权重与发放率），是在线、因果、事件驱动的，
-并且每一项都有实验神经科学文献支撑。`benchmarks/models/snn_stdp.py` 的无监督基线已经把这些核心机制接入任务
-（电导型 LIF + 不应期 + SFA/ALIF + 易化型 Tsodyks–Markram STP + all-to-all triplet STDP + 每列 L1 归一化；
-内在阈值可塑性 IP 作为可选开关 `--ip`）。BPTT-SNN 仍保留在 `benchmarks/` 中作为工程精度上界对照（见下节）。
+并且每一项都有实验神经科学文献支撑。`benchmarks/models/snn_stdp.py` 已把这些核心机制组成**层级 SNN-DA** 并接入 Fashion-MNIST：
+784→2000→256 两层电导型 LIF（不应期 + SFA/ALIF + 双层侧抑制 + 易化型 Tsodyks–Markram STP），L2 通过可塑 top-down 反馈回投 L1（弱增益 0.25），
+W1/W2/Wfb 均由 all-to-all triplet STDP 与每列 L1 归一化更新；决策层 10 个 Q 神经元由**多巴胺 RPE 神经元**调制——RPE = r − Q_a，
+相位性放电率（5 Hz 基线 + 20 Hz/RPE）门控三因子 Hebbian，仅增强/抑制被选动作对应的突触列。训练分为 1 个无监督 triplet-STDP 巩固 epoch
+与 10 个冻结 STDP 的多巴胺 RPE 决策 epoch；**没有显式 loss、梯度反向传播或优化器，环境标签只用于给出标量奖赏**。
+内在阈值可塑性 IP 仍作为可选开关 `--ip`。BPTT-SNN 仍保留在 `benchmarks/` 中作为工程精度上界对照（见下节）。
 
 ## Fashion-MNIST：SNN vs Attention 结果摘要
 
@@ -130,21 +133,30 @@ python -m benchmarks.train_snn_stdp --seed 0
 |---|---|---|---|---|---|
 | Attention (ViT-tiny, 4×4 patch, d=128, 4 层 4 头) | **90.55%** | **90.61%** | 540,170 | 138 s | 57.94% |
 | SNN-BPTT (784→448→448→10 LIF, T=25, arctan 替代梯度) | 89.98% | 89.98% | 556,416 | 217 s | 76.10% |
-| SNN-STDP（电导 LIF + SFA + 易化 STP + triplet STDP + L1 归一化 + 侧抑制, T=200, 1 无监督 epoch + 逻辑回归读出） | 80.75% | 80.75% | 1,588,010 | 206 s | 65.09% |
+| SNN-DA（两层电导 LIF 784→2000→256 + SFA + 易化 STP + 可塑 top-down 反馈 + triplet STDP + L1 归一化 + 10 Q 神经元 + 多巴胺 RPE, T=200, 1 STDP + 10 DA-RPE epoch） | 78.97% | 78.97% | 2,614,570 | 956 s | 68.66% |
 
 **哪个更强？**
 
 - **只看干净精度**：Attention 略强（90.55% vs 89.98%，+0.57 pp），二者基本处于同一水平，且参数量相近；
   训练曲线显示 SNN-BPTT 前 10 个 epoch 反而领先，第 11 个 epoch 起被 Attention 反超。
-- **噪声鲁棒性**：高斯噪声 σ=0.5 时 Attention 跌至 57.94%，而 SNN-BPTT 仍有 76.10%、SNN-STDP 为 65.09%，
-  脉冲率编码 + 阈值发放对输入扰动的容忍度明显更强。
+- **噪声鲁棒性**：高斯噪声 σ=0.5 时 Attention 跌至 57.94%，而 SNN-BPTT 仍有 76.10%、SNN-DA 为 68.66%，
+  脉冲率编码 + 阈值发放对输入扰动的容忍度明显更强；SNN-DA 在 σ=0.5 下还比旧单层无监督 STDP（65.09%）高 3.57 pp
+  （σ=0.1/0.2/0.3 分别为 77.97%/76.58%/74.55%）。
 - **训练成本与学习范式**：Attention 每 epoch 最快（稠密 GEMM 对 GPU 友好），SNN-BPTT 因 25 步时间展开约慢 1.5 倍；
-  SNN-STDP 仅需 1 个无标签 epoch + 线性读出（训练+特征提取+读出共 206 s），是唯一不需要反向传播和标签的模型，但精度天花板受限于单层无监督特征。
-- **无监督 / 生物可塑性**：升级后的生物物理 LIF+STDP 范式（电导型 LIF、不应期/SFA、易化 STP、triplet STDP、
-  L1 突触归一化）无需反向传播与标签即可从数据中学到分类特征（80.75%，较旧版指数 STDP 基线 79.81% 提升 0.94 pp，
-  平均 354 spikes/img；开启可选 IP 消融为 79.56%/811 spikes/img），但精度与参数效率仍明显落后于监督模型，
-  属于「机制可行性验证」而非性能最优解；更强噪声下（σ=0.5）多脉冲/短时可塑性动态使其保持率（65.09%）低于旧版简化模型（77.76%），
-  这是生物物理细节与鲁棒性之间的现实权衡。更多可塑性与稳态机制见上节与 [`docs/neuro_plasticity.md`](docs/neuro_plasticity.md)。
+  SNN-DA 采用两阶段局部可塑性（1 个无标签 triplet-STDP 巩固 epoch 约 141 s + 10 个冻结 STDP 的多巴胺 RPE 决策 epoch，
+  每 epoch 约 81.5 s 训练 + 13.7 s 评估，共 956 s），是唯一不依赖反向传播、显式损失函数或优化器的模型。
+- **无监督 / 生物可塑性**：层级 SNN-DA 用纯局部规则完成分类——W1/W2/Wfb 由 triplet STDP 与每列 L1 归一化更新，
+  决策层 10 个 Q 神经元由多巴胺 RPE 神经元（RPE = r − Q_a，5 Hz 紧张性 + 20 Hz/RPE 相位性放电）门控的三因子 Hebbian
+  只更新被选动作对应的突触列；环境标签只产生标量奖赏 ±1，优化目标由 RPE 门控的可塑性自发涌现。
+  全量 60k 训练中决策阶段测试准确率由 66.45% 升至 78.97%（batch_acc 34.4%→57.0%，rpe 均值≈0，DA 发放率≈7.8 Hz，
+  Q_chosen 均值 −0.31→+0.14）；与旧单层无监督 STDP + 逻辑回归读出（80.75%，1,588,010 参数，206 s）相比，
+  干净精度 −1.78 pp，但参数量增至 2,614,570（2,592,000 个 STDP 可塑突触 + 22,570 个 Q 决策突触）、训练更慢，
+  且 σ=0.5 噪声准确率 +3.57 pp；在冻结特征上逻辑回归上限为 79.75%（10k 训练），说明 Q 神经元已接近当前特征的线性可分上限。
+  8192/1000 离线 DA-Q 消融（1 个 STDP epoch + 30 个决策 epoch，测试集抽样噪声约 ±1.3 pp）显示：无反馈 L1 75.7%、
+  强反馈 gain=4 L1 74.8%/L1+L2 75.1%、弱可塑反馈 gain=0.25 L1 77.4%/L1+L2 78.3%、冻结反馈可塑性降至 74.7%/74.5%，
+  说明弱且可塑的 top-down 反馈与 L2 读出共同带来增益，过强反馈会破坏 L1 选择性。
+  它仍是「机制可行性验证」而非性能最优解：干净精度与参数效率落后于监督模型，σ=0.5 保持率（68.66%）也低于旧版简化模型（77.76%）。
+  更多可塑性与稳态机制见上节与 [`docs/neuro_plasticity.md`](docs/neuro_plasticity.md)。
 
 详细报告（含图表 `figures/accuracy_bar.png`、`noise_robustness.png`、`training_curves.png`）见
 [`benchmarks/results/comparison.md`](benchmarks/results/comparison.md)。
